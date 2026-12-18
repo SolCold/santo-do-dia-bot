@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -7,17 +8,22 @@ from aiohttp import web
 from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes
 
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("santo-webhook")
+
 TZ_BR = ZoneInfo("America/Sao_Paulo")
 
 
 def carregar_santos() -> dict:
     if not os.path.exists("santos.json"):
+        logger.warning("santos.json não encontrado na raiz.")
         return {}
     with open("santos.json", encoding="utf-8") as f:
         return json.load(f)
 
 
 SANTOS = carregar_santos()
+PTB_APP: Application | None = None
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -49,31 +55,41 @@ async def santohoje(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 def main() -> None:
-    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-    if not token:
-        raise RuntimeError("TELEGRAM_BOT_TOKEN não configurado nas variáveis de ambiente.")
-
     port = int(os.environ.get("PORT", "8080"))
-    ptb_app = Application.builder().token(token).build()
-    ptb_app.add_handler(CommandHandler("start", start))
-    ptb_app.add_handler(CommandHandler("santohoje", santohoje))
 
     async def healthcheck(request: web.Request) -> web.Response:
         return web.Response(text="ok")
 
     async def telegram_webhook(request: web.Request) -> web.Response:
+        if PTB_APP is None:
+            logger.error("TELEGRAM_BOT_TOKEN não configurado; webhook ignorado.")
+            return web.Response(status=503, text="bot not initialized")
         data = await request.json()
-        update = Update.de_json(data, ptb_app.bot)
-        await ptb_app.process_update(update)
+        update = Update.de_json(data, PTB_APP.bot)
+        await PTB_APP.process_update(update)
         return web.Response(text="ok")
 
     async def on_startup(app: web.Application) -> None:
-        await ptb_app.initialize()
-        await ptb_app.start()
+        global PTB_APP
+        token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+        if not token:
+            logger.error("Variável TELEGRAM_BOT_TOKEN ausente ou vazia.")
+            return
+        try:
+            ptb = Application.builder().token(token).build()
+            ptb.add_handler(CommandHandler("start", start))
+            ptb.add_handler(CommandHandler("santohoje", santohoje))
+            await ptb.initialize()
+            await ptb.start()
+            PTB_APP = ptb
+            logger.info("Bot Telegram inicializado com sucesso.")
+        except Exception:
+            logger.exception("Falha ao inicializar o bot Telegram no startup.")
 
     async def on_cleanup(app: web.Application) -> None:
-        await ptb_app.stop()
-        await ptb_app.shutdown()
+        if PTB_APP is not None:
+            await PTB_APP.stop()
+            await PTB_APP.shutdown()
 
     web_app = web.Application()
     web_app.router.add_get("/", healthcheck)
@@ -81,6 +97,7 @@ def main() -> None:
     web_app.on_startup.append(on_startup)
     web_app.on_cleanup.append(on_cleanup)
 
+    logger.info("Iniciando servidor webhook na porta %s", port)
     web.run_app(web_app, host="0.0.0.0", port=port)
 
 
