@@ -11,6 +11,8 @@ TZ_BR = ZoneInfo("America/Sao_Paulo")
 
 
 def carregar_santos() -> dict:
+    if not os.path.exists("santos.json"):
+        return {}
     with open("santos.json", encoding="utf-8") as f:
         return json.load(f)
 
@@ -47,9 +49,11 @@ async def santohoje(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 def main() -> None:
-    token = os.environ["TELEGRAM_BOT_TOKEN"]
-    port = int(os.environ.get("PORT", "8080"))
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    if not token:
+        raise RuntimeError("TELEGRAM_BOT_TOKEN não configurado nas variáveis de ambiente.")
 
+    port = int(os.environ.get("PORT", "8080"))
     ptb_app = Application.builder().token(token).build()
     ptb_app.add_handler(CommandHandler("start", start))
     ptb_app.add_handler(CommandHandler("santohoje", santohoje))
